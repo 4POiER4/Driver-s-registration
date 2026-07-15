@@ -1,4 +1,4 @@
-const state={user:null,drivers:[],vehicles:[],documents:[],notifications:[],edit:null};
+const state={user:null,drivers:[],vehicles:[],documents:[],waybills:[],notifications:[],edit:null};
 const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
 const esc=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const labels={ok:'Действует',warning:'Скоро истекает',critical:'Критично',expired:'Просрочено'};
@@ -14,8 +14,9 @@ async function boot(){
   try{state.user=await api('/auth/me')}catch{return}
   $('#login-screen').classList.add('hidden');$('#app').classList.remove('hidden');
   $('#user-name').textContent=state.user.full_name;$('#user-role').textContent=state.user.role==='responsible'?'Ответственный':'Проверяющий';$('#avatar').textContent=state.user.full_name[0];
-  document.body.classList.toggle('checker',state.user.role!=='responsible');
-  if(state.user.role!=='responsible')$$('.responsible-only').forEach(x=>x.classList.add('hidden'));
+  const isResponsible=state.user.role==='responsible';
+  document.body.classList.toggle('checker',!isResponsible);
+  $$('.responsible-only').forEach(x=>x.classList.toggle('hidden',!isResponsible));
   updateClock();
   if(!state.clockTimer)state.clockTimer=setInterval(updateClock,1000);
   await loadAll();
@@ -29,8 +30,8 @@ function updateClock(){
 }
 
 async function loadAll(){
-  const [dash,drivers,vehicles,documents,notifications]=await Promise.all([api('/dashboard'),api('/drivers'),api('/vehicles'),api('/documents'),api('/notifications')]);
-  Object.assign(state,{drivers,vehicles,documents,notifications});renderDashboard(dash);renderDrivers();renderVehicles();renderDocuments();renderNotifications();
+  const [dash,drivers,vehicles,documents,waybills,notifications]=await Promise.all([api('/dashboard'),api('/drivers'),api('/vehicles'),api('/documents'),api('/waybills'),api('/notifications')]);
+  Object.assign(state,{drivers,vehicles,documents,waybills,notifications});renderDashboard(dash);renderDrivers();renderVehicles();renderDocuments();renderWaybills();renderNotifications();
 }
 
 function renderDashboard(d){
@@ -46,14 +47,17 @@ function renderDrivers(){
 function renderVehicles(){
   $('#vehicles-body').innerHTML=state.vehicles.length?state.vehicles.map(x=>`<tr><td><strong>${esc(x.registration_number)}</strong></td><td>${esc(x.make_model)}</td><td>${esc(x.vin||'—')}</td><td class="actions responsible-only"><button data-edit-vehicle="${x.id}">Изменить</button><button class="danger" data-delete-vehicle="${x.id}">Удалить</button></td></tr>`).join(''):'<tr><td colspan="4" class="empty">Автомобили ещё не добавлены</td></tr>';hideRoleColumns();
 }
+function renderWaybills(){
+  $('#waybills-body').innerHTML=state.waybills.length?state.waybills.map(x=>`<tr><td><strong>№ ${esc(x.number)}</strong><small>${dateRu(x.waybill_date)}</small></td><td>${esc(x.vehicle_name)}</td><td>${esc(x.driver_name)}</td><td>${x.mileage==null?'—':esc(x.mileage)+' км'}</td><td><a class="btn secondary export-btn" href="/api/waybills/${x.id}/export">Excel / печать</a></td><td class="actions responsible-only"><button data-edit-waybill="${x.id}">Изменить</button><button class="danger" data-delete-waybill="${x.id}">Удалить</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty">Путевые листы ещё не созданы</td></tr>';hideRoleColumns();
+}
 function renderDocuments(items=state.documents){
   $('#documents-body').innerHTML=items.length?items.map(x=>`<tr><td><strong>${esc(x.type_label)}</strong><small>${esc(x.number||'Без номера')}</small></td><td>${esc(x.subject)}</td><td><strong>${dateRu(x.valid_from)} — ${dateRu(x.valid_until)}</strong><small>${x.days_left<0?`просрочено на ${Math.abs(x.days_left)} дн.`:`осталось ${x.days_left} дн.`}</small></td><td><span class="status status-${x.status}">${labels[x.status]}</span></td><td class="actions responsible-only"><button data-edit-document="${x.id}">Изменить</button><button class="danger" data-delete-document="${x.id}">Удалить</button></td></tr>`).join(''):'<tr><td colspan="5" class="empty">Документы не найдены</td></tr>';hideRoleColumns();
 }
 function noticeHtml(items){return items.length?items.map(x=>`<div class="notice ${x.is_read?'read':''}" data-notice="${x.id}"><span class="notice-dot fill-${x.level}"></span><div><p>${esc(x.message)}</p><small>${x.is_read?'Прочитано':'Новое уведомление'}</small></div></div>`).join(''):'<div class="empty">Нет уведомлений — все сроки в порядке</div>'}
 function renderNotifications(){$('#all-notifications').innerHTML=noticeHtml(state.notifications)}
-function hideRoleColumns(){if(state.user?.role!=='responsible')$$('.responsible-only').forEach(x=>x.classList.add('hidden'))}
+function hideRoleColumns(){const hidden=state.user?.role!=='responsible';$$('.responsible-only').forEach(x=>x.classList.toggle('hidden',hidden))}
 
-const pageMeta={dashboard:['Обзор','Состояние документов на сегодня'],documents:['Документы','Все контролируемые сроки'],drivers:['Водители','Справочник сотрудников'],vehicles:['Автомобили','Справочник транспорта'],notifications:['Уведомления','Сроки, требующие внимания']};
+const pageMeta={dashboard:['Обзор','Состояние документов на сегодня'],documents:['Документы','Все контролируемые сроки'],drivers:['Водители','Справочник сотрудников'],vehicles:['Автомобили','Справочник транспорта'],waybills:['Путевые листы','Заполнение и печать путевых листов электромобилей'],notifications:['Уведомления','Сроки, требующие внимания']};
 function gotoPage(name){$$('.page').forEach(x=>x.classList.toggle('active',x.id==='page-'+name));$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.page===name));[$('#page-title').textContent,$('#page-subtitle').textContent]=pageMeta[name]}
 $$('.nav-item').forEach(x=>x.onclick=()=>gotoPage(x.dataset.page));$$('[data-goto]').forEach(x=>x.onclick=()=>gotoPage(x.dataset.goto));
 
@@ -65,7 +69,7 @@ $$('[data-close]').forEach(x=>x.onclick=()=>$('#entity-dialog').close());
 const input=(name,label,value='',type='text',full='')=>`<label class="${full}">${label}<input name="${name}" type="${type}" value="${esc(value)}"></label>`;
 
 function openForm(type,item=null){
-  state.edit={type,item};$('#form-error').textContent='';const title=item?'Изменить':'Добавить';let fields='';
+  state.edit={type,item};$('#form-error').textContent='';$('#entity-dialog').classList.toggle('wide-dialog',type==='waybill');const title=item?'Изменить':'Добавить';let fields='';
   if(type==='driver'){ $('#dialog-title').textContent=`${title} водителя`;$('#dialog-subtitle').textContent='Персональные данные сотрудника';fields=input('full_name','ФИО *',item?.full_name,'text','full')+input('personnel_number','Табельный номер',item?.personnel_number)+input('phone','Телефон',item?.phone); }
   if(type==='vehicle'){ $('#dialog-title').textContent=`${title} автомобиль`;$('#dialog-subtitle').textContent='Данные транспортного средства';fields=input('registration_number','Государственный номер *',item?.registration_number)+input('make_model','Марка и модель *',item?.make_model)+input('vin','VIN',item?.vin,'text','full'); }
   if(type==='document'){
@@ -74,15 +78,34 @@ function openForm(type,item=null){
     fields=`<label class="full">Тип документа *<select name="document_type" id="doc-type"><option value="tech_inspection">Технический осмотр</option><option value="vehicle_insurance">Страховка автомобиля</option><option value="medical_certificate">Медицинская справка</option><option value="driver_license">Водительское удостоверение</option></select></label><label class="full" id="subject-wrap"></label>${input('number','Номер документа',item?.number)}${input('valid_from','Действует с *',item?.valid_from,'date')}${input('valid_until','Действует по *',item?.valid_until,'date')}<label class="full">Примечание<textarea name="notes">${esc(item?.notes||'')}</textarea></label>`;
     $('#form-fields').innerHTML=fields;$('#doc-type').value=t;$('#doc-type').onchange=()=>renderSubject(item);renderSubject(item);$('#entity-dialog').showModal();return;
   }
+  if(type==='waybill'){
+    $('#dialog-title').textContent=`${item?'Изменить':'Создать'} путевой лист`;$('#dialog-subtitle').textContent='Данные электромобиля, поездки и показатели эксплуатации';
+    const driverOptions=state.drivers.map(x=>`<option value="${x.id}" ${x.id===item?.driver_id?'selected':''}>${esc(x.full_name)}</option>`).join('');
+    const vehicleOptions=state.vehicles.map(x=>`<option value="${x.id}" ${x.id===item?.vehicle_id?'selected':''}>${esc(x.registration_number+' — '+x.make_model)}</option>`).join('');
+    fields=`${input('number','Номер путевого листа *',item?.number)}${input('waybill_date','Дата *',item?.waybill_date||new Date().toISOString().slice(0,10),'date')}<label>Водитель *<select name="driver_id" required><option value="">Выберите...</option>${driverOptions}</select></label><label>Электромобиль *<select name="vehicle_id" required><option value="">Выберите...</option>${vehicleOptions}</select></label>${input('battery_capacity','Ёмкость батареи, кВт/ч *',item?.battery_capacity??60,'number')}${input('departure_time','Время выезда',item?.departure_time,'time')}${input('return_time','Время возвращения',item?.return_time,'time')}${input('odometer_out','Спидометр при выезде',item?.odometer_out,'number')}${input('odometer_in','Спидометр при возвращении',item?.odometer_in,'number')}${input('battery_out_percent','Заряд при выезде, %',item?.battery_out_percent,'number')}${input('battery_out_kwh','Заряд при выезде, кВт/ч',item?.battery_out_kwh,'number')}${input('battery_in_percent','Заряд при возвращении, %',item?.battery_in_percent,'number')}${input('battery_in_kwh','Заряд при возвращении, кВт/ч',item?.battery_in_kwh,'number')}${input('charged_percent','Заряжено, %',item?.charged_percent,'number')}${input('charged_kwh','Заряжено, кВт/ч',item?.charged_kwh,'number')}${input('charging_location','Место зарядки',item?.charging_location)}${input('actual_consumption','Фактический расход, кВт/ч',item?.actual_consumption,'number')}<label class="full">Примечание<textarea name="notes">${esc(item?.notes||'')}</textarea></label><div class="waybill-section"><h3>Выполнение задания (до 13 маршрутов)</h3><div class="trip-row trip-head"><span>№</span><span>Дата</span><span>Откуда</span><span>Куда</span><span>Пробег</span><span>Заказчик</span><span>Расчёты</span><span></span></div><div id="trip-rows"></div><button type="button" id="add-trip" class="btn secondary">+ Добавить маршрут</button></div>`;
+    $('#form-fields').innerHTML=fields;$$('#form-fields input[type="number"]').forEach(x=>x.step='0.01');const trips=item?.trips?.length?item.trips:[{trip_date:item?.waybill_date||new Date().toISOString().slice(0,10),origin:'',destination:'',distance_km:null,customer_name:''}];trips.forEach(addTripRow);$('#add-trip').onclick=()=>addTripRow({trip_date:$('[name="waybill_date"]').value});$('#entity-dialog').showModal();return;
+  }
   $('#form-fields').innerHTML=fields;$('#entity-dialog').showModal();
 }
 function renderSubject(item){const vehicle=['tech_inspection','vehicle_insurance'].includes($('#doc-type').value),items=vehicle?state.vehicles:state.drivers,name=vehicle?'vehicle_id':'driver_id',selected=vehicle?item?.vehicle_id:item?.driver_id;$('#subject-wrap').innerHTML=`${vehicle?'Автомобиль':'Водитель'} *<select name="${name}" required><option value="">Выберите...</option>${items.map(x=>`<option value="${x.id}" ${x.id===selected?'selected':''}>${esc(vehicle?x.registration_number+' — '+x.make_model:x.full_name)}</option>`).join('')}</select>`}
 
-$('#entity-form').onsubmit=async e=>{e.preventDefault();const {type,item}=state.edit;const fd=new FormData(e.target),data=Object.fromEntries(fd);Object.keys(data).forEach(k=>{if(data[k]==='')data[k]=null});if(data.driver_id)data.driver_id=+data.driver_id;if(data.vehicle_id)data.vehicle_id=+data.vehicle_id;try{await api(`/${type==='driver'?'drivers':type==='vehicle'?'vehicles':'documents'}${item?'/'+item.id:''}`,{method:item?'PUT':'POST',body:JSON.stringify(data)});$('#entity-dialog').close();toast('Данные сохранены');await loadAll()}catch(err){$('#form-error').textContent=err.message}};
+function addTripRow(trip={}){const rows=$$('#trip-rows .trip-row');if(rows.length>=13){toast('В шаблоне предусмотрено не более 13 маршрутов');return}const row=document.createElement('div');row.className='trip-row';row.innerHTML=`<span>${rows.length+1}</span><input data-trip="trip_date" type="date" value="${esc(trip.trip_date||'')}"><input data-trip="origin" placeholder="Пункт отправления" value="${esc(trip.origin||'')}"><input data-trip="destination" placeholder="Пункт назначения" value="${esc(trip.destination||'')}"><input data-trip="distance_km" type="number" min="0" step="0.01" value="${esc(trip.distance_km??'')}"><input data-trip="customer_name" placeholder="Ф.И.О. заказчика" value="${esc(trip.customer_name||'')}"><input data-trip="calculation_note" placeholder="Место для расчётов" value="${esc(trip.calculation_note||'')}"><button type="button" class="remove-trip">×</button>`;$('#trip-rows').appendChild(row)}
+
+$('#entity-form').onsubmit=async e=>{
+  e.preventDefault();const {type,item}=state.edit;const fd=new FormData(e.target),data=Object.fromEntries(fd);
+  Object.keys(data).forEach(k=>{if(data[k]==='')data[k]=null});if(data.driver_id)data.driver_id=+data.driver_id;if(data.vehicle_id)data.vehicle_id=+data.vehicle_id;
+  if(type==='waybill'){
+    const numeric=['battery_capacity','odometer_out','odometer_in','battery_out_percent','battery_out_kwh','battery_in_percent','battery_in_kwh','charged_percent','charged_kwh','actual_consumption'];numeric.forEach(k=>{if(data[k]!=null)data[k]=+data[k]});
+    data.trips=[...$$('#trip-rows .trip-row')].map(row=>{const value=k=>row.querySelector(`[data-trip="${k}"]`).value;return{trip_date:value('trip_date'),origin:value('origin').trim(),destination:value('destination').trim(),distance_km:value('distance_km')?+value('distance_km'):null,customer_name:value('customer_name').trim()||null,calculation_note:value('calculation_note').trim()||null}}).filter(x=>x.trip_date||x.origin||x.destination);
+  }
+  const path=type==='driver'?'drivers':type==='vehicle'?'vehicles':type==='waybill'?'waybills':'documents';
+  try{await api(`/${path}${item?'/'+item.id:''}`,{method:item?'PUT':'POST',body:JSON.stringify(data)});$('#entity-dialog').close();toast('Данные сохранены');await loadAll()}catch(err){$('#form-error').textContent=err.message}
+};
 
 document.addEventListener('click',async e=>{
-  const map=[['editDriver','driver','drivers'],['editVehicle','vehicle','vehicles'],['editDocument','document','documents']];for(const [key,type,list] of map)if(e.target.dataset[key])openForm(type,state[list].find(x=>x.id===+e.target.dataset[key]));
-  const dels=[['deleteDriver','drivers'],['deleteVehicle','vehicles'],['deleteDocument','documents']];for(const [key,path] of dels)if(e.target.dataset[key]&&confirm('Удалить запись? Связанные данные также будут удалены.')){try{await api(`/${path}/${e.target.dataset[key]}`,{method:'DELETE'});toast('Запись удалена');await loadAll()}catch(err){toast(err.message)}}
+  const map=[['editDriver','driver','drivers'],['editVehicle','vehicle','vehicles'],['editDocument','document','documents'],['editWaybill','waybill','waybills']];for(const [key,type,list] of map)if(e.target.dataset[key])openForm(type,state[list].find(x=>x.id===+e.target.dataset[key]));
+  const dels=[['deleteDriver','drivers'],['deleteVehicle','vehicles'],['deleteDocument','documents'],['deleteWaybill','waybills']];for(const [key,path] of dels)if(e.target.dataset[key]&&confirm('Удалить запись? Связанные данные также будут удалены.')){try{await api(`/${path}/${e.target.dataset[key]}`,{method:'DELETE'});toast('Запись удалена');await loadAll()}catch(err){toast(err.message)}}
+  if(e.target.classList.contains('remove-trip')){e.target.closest('.trip-row').remove();$$('#trip-rows .trip-row').forEach((row,index)=>row.firstElementChild.textContent=index+1)}
   const notice=e.target.closest('[data-notice]');if(notice){await api(`/notifications/${notice.dataset.notice}/read`,{method:'POST'});await loadAll()}
 });
 $('#read-all').onclick=async()=>{await api('/notifications/read-all',{method:'POST'});await loadAll();toast('Уведомления прочитаны')};

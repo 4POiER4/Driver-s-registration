@@ -59,3 +59,46 @@ def test_invalid_vehicle_document_for_driver(responsible):
         "valid_until": (today + timedelta(days=30)).isoformat(),
     })
     assert response.status_code == 422
+
+
+def test_waybill_form_and_template_export(responsible):
+    driver_id = responsible.get("/api/drivers").json()[0]["id"]
+    vehicle = responsible.post("/api/vehicles", json={
+        "registration_number": "E856ET-7", "make_model": "GEELY EX5", "vin": "TESTVIN00000000001",
+    })
+    assert vehicle.status_code == 201
+    today = date.today()
+    payload = {
+        "number": "PL-001", "waybill_date": today.isoformat(),
+        "driver_id": driver_id, "vehicle_id": vehicle.json()["id"],
+        "battery_capacity": 60, "departure_time": "08:15", "return_time": "17:30",
+        "odometer_out": 1000, "odometer_in": 1085,
+        "battery_out_percent": 100, "battery_in_percent": 30,
+        "charged_kwh": 20.5, "charging_location": "Гараж",
+        "actual_consumption": 18.2,
+        "trips": [{
+            "trip_date": today.isoformat(), "origin": "Минск", "destination": "Борисов",
+            "distance_km": 85, "customer_name": "Заказчик",
+        }],
+    }
+    response = responsible.post("/api/waybills", json=payload)
+    assert response.status_code == 201
+    waybill_id = response.json()["id"]
+    payload["trips"][0]["destination"] = "Жодино"
+    update = responsible.put(f"/api/waybills/{waybill_id}", json=payload)
+    assert update.status_code == 200
+    items = responsible.get("/api/waybills").json()
+    assert items[0]["mileage"] == 85
+    export = responsible.get(f"/api/waybills/{waybill_id}/export")
+    assert export.status_code == 200
+    workbook = load_workbook(BytesIO(export.content), data_only=False)
+    sheet = workbook.active
+    assert sheet["L5"].value == "PL-001"
+    assert "GEELY EX5" in sheet["H8"].value
+    assert sheet["A23"].value == "08:15"
+    assert sheet["F23"].value == 85
+    assert sheet["G23"].value == 1
+    assert sheet["G23"].number_format == "0%"
+    assert sheet["D33"].value == "Минск"
+    assert sheet["H33"].value == "Жодино"
+    assert str(sheet.print_area) == "'Лист1'!$A$1:$Z$48"

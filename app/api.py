@@ -1,23 +1,25 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from io import BytesIO
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .database import get_db
 from .dependencies import get_current_user, require_responsible
-from .models import Document, Driver, Notification, User, Vehicle
+from .models import Document, DocumentType, Driver, Notification, User, Vehicle, Waybill, WaybillTrip
 from .notifications import TYPE_LABELS, document_status, refresh_notifications, subject_name
-from .schemas import DocumentCreate, DriverCreate, LoginRequest, UserOut, VehicleCreate
+from .schemas import DocumentCreate, DriverCreate, LoginRequest, UserOut, VehicleCreate, WaybillCreate
 from .security import create_access_token, verify_password
 
 router = APIRouter(prefix="/api")
+WAYBILL_TEMPLATE = Path(__file__).resolve().parents[1] / "Путевой лист электромобиль.xlsx"
 
 
 def clean_optional(value: str | None) -> str | None:
@@ -40,6 +42,38 @@ def document_dict(document: Document) -> dict:
         "status": status_name,
         "days_left": days,
     }
+
+
+def waybill_dict(item: Waybill) -> dict:
+    mileage = None
+    if item.odometer_out is not None and item.odometer_in is not None:
+        mileage = round(item.odometer_in - item.odometer_out, 2)
+    return {
+        "id": item.id, "number": item.number, "waybill_date": item.waybill_date.isoformat(),
+        "driver_id": item.driver_id, "driver_name": item.driver.full_name,
+        "vehicle_id": item.vehicle_id,
+        "vehicle_name": f"{item.vehicle.registration_number} — {item.vehicle.make_model}",
+        "battery_capacity": item.battery_capacity,
+        "departure_time": item.departure_time.strftime("%H:%M") if item.departure_time else None,
+        "return_time": item.return_time.strftime("%H:%M") if item.return_time else None,
+        "odometer_out": item.odometer_out, "odometer_in": item.odometer_in, "mileage": mileage,
+        "battery_out_percent": item.battery_out_percent, "battery_out_kwh": item.battery_out_kwh,
+        "battery_in_percent": item.battery_in_percent, "battery_in_kwh": item.battery_in_kwh,
+        "charged_percent": item.charged_percent, "charged_kwh": item.charged_kwh,
+        "charging_location": item.charging_location, "actual_consumption": item.actual_consumption,
+        "notes": item.notes,
+        "trips": [{
+            "trip_date": trip.trip_date.isoformat(), "origin": trip.origin,
+            "destination": trip.destination, "distance_km": trip.distance_km,
+            "customer_name": trip.customer_name, "calculation_note": trip.calculation_note,
+        } for trip in item.trips],
+    }
+
+
+def replace_waybill_trips(item: Waybill, data: WaybillCreate) -> None:
+    item.trips.clear()
+    for position, trip in enumerate(data.trips, 1):
+        item.trips.append(WaybillTrip(position=position, **trip.model_dump()))
 
 
 def validate_document_reference(db: Session, data: DocumentCreate, exclude_id: int | None = None) -> None:
@@ -255,6 +289,147 @@ def delete_document(item_id: int, db: Session = Depends(get_db), _: User = Depen
     item = db.get(Document, item_id)
     if not item: raise HTTPException(404, "Документ не найден")
     db.delete(item); db.commit(); return {"ok": True}
+
+
+@router.get("/waybills")
+def list_waybills(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    items = db.scalars(
+        select(Waybill)
+        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips))
+        .order_by(Waybill.waybill_date.desc(), Waybill.number.desc())
+    ).unique().all()
+    return [waybill_dict(item) for item in items]
+
+
+def validate_waybill_references(db: Session, data: WaybillCreate) -> None:
+    if not db.get(Driver, data.driver_id):
+        raise HTTPException(404, "Водитель не найден")
+    if not db.get(Vehicle, data.vehicle_id):
+        raise HTTPException(404, "Автомобиль не найден")
+
+
+@router.post("/waybills", status_code=201)
+def create_waybill(data: WaybillCreate, db: Session = Depends(get_db), user: User = Depends(require_responsible)):
+    validate_waybill_references(db, data)
+    if db.scalar(select(Waybill).where(Waybill.number == data.number)):
+        raise HTTPException(409, "Путевой лист с таким номером уже существует")
+    item = Waybill(**data.model_dump(exclude={"trips"}), updated_by_id=user.id)
+    replace_waybill_trips(item, data)
+    db.add(item)
+    try:
+        db.commit()
+        db.refresh(item)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Путевой лист с таким номером уже существует")
+    return {"id": item.id}
+
+
+@router.put("/waybills/{item_id}")
+def update_waybill(item_id: int, data: WaybillCreate, db: Session = Depends(get_db), user: User = Depends(require_responsible)):
+    item = db.scalar(select(Waybill).options(selectinload(Waybill.trips)).where(Waybill.id == item_id))
+    if not item:
+        raise HTTPException(404, "Путевой лист не найден")
+    validate_waybill_references(db, data)
+    duplicate = db.scalar(select(Waybill).where(Waybill.number == data.number, Waybill.id != item_id))
+    if duplicate:
+        raise HTTPException(409, "Путевой лист с таким номером уже существует")
+    try:
+        for key, value in data.model_dump(exclude={"trips"}).items():
+            setattr(item, key, value)
+        item.updated_by_id = user.id
+        item.trips.clear()
+        db.flush()
+        replace_waybill_trips(item, data)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Не удалось обновить путевой лист из-за конфликта данных")
+    return {"ok": True}
+
+
+@router.delete("/waybills/{item_id}")
+def delete_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depends(require_responsible)):
+    item = db.get(Waybill, item_id)
+    if not item:
+        raise HTTPException(404, "Путевой лист не найден")
+    db.delete(item)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/waybills/{item_id}/export")
+def export_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    item = db.scalar(
+        select(Waybill)
+        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips))
+        .where(Waybill.id == item_id)
+    )
+    if not item:
+        raise HTTPException(404, "Путевой лист не найден")
+    if not WAYBILL_TEMPLATE.exists():
+        raise HTTPException(500, "Шаблон путевого листа не найден")
+    workbook = load_workbook(WAYBILL_TEMPLATE)
+    sheet = workbook.active
+    sheet["L5"] = item.number
+    sheet["I6"] = item.waybill_date
+    sheet["I6"].number_format = "DD.MM.YYYY"
+    sheet["H8"] = f"Электромобиль  {item.vehicle.make_model}   {item.vehicle.registration_number}"
+    sheet["H11"] = f"Емкость батареи                {item.battery_capacity:.2f}  КВт/ч"
+    sheet["J13"] = item.driver.full_name
+    license_document = db.scalar(select(Document).where(
+        Document.driver_id == item.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
+    ))
+    sheet["U13"] = license_document.number if license_document and license_document.number else ""
+    sheet["A23"] = item.departure_time.strftime("%H:%M") if item.departure_time else ""
+    sheet["B23"] = item.return_time.strftime("%H:%M") if item.return_time else ""
+    if item.departure_time and item.return_time:
+        start = datetime.combine(item.waybill_date, item.departure_time)
+        end = datetime.combine(item.waybill_date, item.return_time)
+        if end < start:
+            end += timedelta(days=1)
+        minutes = int((end - start).total_seconds() // 60)
+        sheet["C23"] = f"{minutes // 60:02d}:{minutes % 60:02d}"
+    sheet["D23"] = item.odometer_out
+    sheet["E23"] = item.odometer_in
+    sheet["F23"] = (item.odometer_in - item.odometer_out) if item.odometer_in is not None and item.odometer_out is not None else None
+    sheet["G23"] = item.battery_out_percent / 100 if item.battery_out_percent is not None else None
+    sheet["H23"] = item.battery_out_kwh
+    sheet["I23"] = item.battery_in_percent / 100 if item.battery_in_percent is not None else None
+    sheet["J23"] = item.battery_in_kwh
+    charged_parts = []
+    if item.charged_percent is not None:
+        charged_parts.append(f"{item.charged_percent:g}%")
+    if item.charged_kwh is not None:
+        charged_parts.append(f"{item.charged_kwh:g} кВт/ч")
+    sheet["K23"] = " / ".join(charged_parts)
+    sheet["L23"] = item.charging_location or ""
+    sheet["M23"] = item.actual_consumption
+    for position, row in enumerate(range(33, 46), 1):
+        sheet[f"A{row}"] = position
+        for column in ("B", "D", "H", "L", "N", "S"):
+            sheet[f"{column}{row}"] = ""
+    for row, trip in zip(range(33, 46), item.trips):
+        sheet[f"B{row}"] = trip.trip_date
+        sheet[f"B{row}"].number_format = "DD.MM"
+        sheet[f"D{row}"] = trip.origin
+        sheet[f"H{row}"] = trip.destination
+        sheet[f"L{row}"] = trip.distance_km
+        sheet[f"N{row}"] = trip.customer_name or ""
+        sheet[f"S{row}"] = trip.calculation_note or ""
+    sheet.print_area = "A1:Z48"
+    sheet.page_setup.orientation = "landscape"
+    sheet.page_setup.fitToWidth = 1
+    sheet.page_setup.fitToHeight = 1
+    output = BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    filename = f"waybill_{item.number}_{item.waybill_date.isoformat()}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/notifications")

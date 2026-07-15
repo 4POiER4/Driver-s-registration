@@ -1,7 +1,7 @@
 import enum
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 
-from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, Enum, Float, ForeignKey, Integer, String, Text, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -84,3 +84,50 @@ class Notification(Base):
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     document: Mapped[Document] = relationship(back_populates="notifications")
+
+
+class Waybill(Base):
+    __tablename__ = "waybills"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    waybill_date: Mapped[date] = mapped_column(Date, index=True)
+    driver_id: Mapped[int] = mapped_column(ForeignKey("drivers.id"), index=True)
+    vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id"), index=True)
+    battery_capacity: Mapped[float] = mapped_column(Float, default=60)
+    departure_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    return_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    odometer_out: Mapped[float | None] = mapped_column(Float, nullable=True)
+    odometer_in: Mapped[float | None] = mapped_column(Float, nullable=True)
+    battery_out_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    battery_out_kwh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    battery_in_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    battery_in_kwh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    charged_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    charged_kwh: Mapped[float | None] = mapped_column(Float, nullable=True)
+    charging_location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    actual_consumption: Mapped[float | None] = mapped_column(Float, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    updated_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+    driver: Mapped[Driver] = relationship()
+    vehicle: Mapped[Vehicle] = relationship()
+    updated_by: Mapped[User] = relationship()
+    trips: Mapped[list["WaybillTrip"]] = relationship(
+        back_populates="waybill", cascade="all, delete-orphan", order_by="WaybillTrip.position"
+    )
+
+
+class WaybillTrip(Base):
+    __tablename__ = "waybill_trips"
+    __table_args__ = (UniqueConstraint("waybill_id", "position", name="uq_waybill_trip_position"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    waybill_id: Mapped[int] = mapped_column(ForeignKey("waybills.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    trip_date: Mapped[date] = mapped_column(Date)
+    origin: Mapped[str] = mapped_column(String(255))
+    destination: Mapped[str] = mapped_column(String(255))
+    distance_km: Mapped[float | None] = mapped_column(Float, nullable=True)
+    customer_name: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    calculation_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    waybill: Mapped[Waybill] = relationship(back_populates="trips")
