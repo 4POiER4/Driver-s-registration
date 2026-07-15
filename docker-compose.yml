@@ -1,0 +1,39 @@
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-drivers}
+      MYSQL_USER: ${MYSQL_USER:-drivers}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-drivers_password}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root_password}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    ports:
+      - "3307:3306"
+
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: mysql+pymysql://${MYSQL_USER:-drivers}:${MYSQL_PASSWORD:-drivers_password}@db:3306/${MYSQL_DATABASE:-drivers}?charset=utf8mb4
+      SECRET_KEY: ${SECRET_KEY:-local-development-secret-change-in-production}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+      CHECKER_USERNAME: ${CHECKER_USERNAME:-checker}
+      CHECKER_PASSWORD: ${CHECKER_PASSWORD:-checker12345}
+      WARNING_DAYS: ${WARNING_DAYS:-60}
+      CRITICAL_DAYS: ${CRITICAL_DAYS:-30}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+
+volumes:
+  mysql_data:

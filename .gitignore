@@ -1,0 +1,52 @@
+# Секреты и локальные настройки
+.env
+.env.*
+!.env.example
+
+# Виртуальные окружения Python
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Тесты, линтеры и покрытие
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Локальные базы данных
+drivers.db
+*.sqlite
+*.sqlite3
+
+# Журналы и временные файлы
+*.log
+*.tmp
+*.bak
+*.swp
+~$*
+
+# IDE
+.idea/
+.vscode/
+*.code-workspace
+
+# Операционная система
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Локальные Docker-переопределения и дампы БД
+docker-compose.override.yml
+*_backup.sql
+*.dump

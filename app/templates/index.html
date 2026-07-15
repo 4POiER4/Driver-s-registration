@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{ app_name }}</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <style>.export-btn{text-decoration:none;white-space:nowrap}</style>
+</head>
+<body>
+  <div id="login-screen" class="login-screen">
+    <form id="login-form" class="login-card">
+      <div class="brand-mark">Д</div>
+      <h1>Контроль автопарка</h1>
+      <p>Сроки документов водителей и автомобилей</p>
+      <label>Логин<input name="username" autocomplete="username" required autofocus></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+      <div id="login-error" class="form-error"></div>
+      <button class="btn primary" type="submit">Войти</button>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <div class="logo"><span>Д</span><div>Диспетчер<small>контроль документов</small></div></div>
+      <nav>
+        <button class="nav-item active" data-page="dashboard">Обзор</button>
+        <button class="nav-item" data-page="documents">Документы</button>
+        <button class="nav-item" data-page="drivers">Водители</button>
+        <button class="nav-item" data-page="vehicles">Автомобили</button>
+        <button class="nav-item" data-page="notifications">Уведомления <b id="nav-badge" class="badge hidden">0</b></button>
+      </nav>
+      <div class="sidebar-user"><div class="avatar" id="avatar">А</div><div><strong id="user-name"></strong><small id="user-role"></small></div><button id="logout" title="Выйти">↪</button></div>
+    </aside>
+
+    <main>
+      <header><div><h1 id="page-title">Обзор</h1><p id="page-subtitle">Состояние документов на сегодня</p></div><div class="today" id="today"></div></header>
+
+      <section id="page-dashboard" class="page active">
+        <div class="stats">
+          <article><span class="stat-icon blue">В</span><div><small>Водители</small><strong id="stat-drivers">0</strong></div></article>
+          <article><span class="stat-icon teal">А</span><div><small>Автомобили</small><strong id="stat-vehicles">0</strong></div></article>
+          <article><span class="stat-icon violet">Д</span><div><small>Документы</small><strong id="stat-documents">0</strong></div></article>
+          <article><span class="stat-icon orange">!</span><div><small>Требуют внимания</small><strong id="stat-alerts">0</strong></div></article>
+        </div>
+        <div class="grid-2">
+          <article class="panel"><div class="panel-head"><div><h2>Статус документов</h2><p>Распределение по оставшемуся сроку</p></div></div><div id="status-bars" class="status-bars"></div></article>
+          <article class="panel"><div class="panel-head"><div><h2>Ближайшие события</h2><p>Сначала самые срочные</p></div><button class="link-btn" data-goto="notifications">Все уведомления</button></div><div id="recent-notifications" class="notice-list"></div></article>
+        </div>
+      </section>
+
+      <section id="page-documents" class="page">
+        <div class="toolbar"><div class="search"><input id="document-search" placeholder="Поиск по ФИО, госномеру или номеру документа"></div><select id="status-filter"><option value="">Все статусы</option><option value="expired">Просрочено</option><option value="critical">Критично</option><option value="warning">Скоро истекает</option><option value="ok">Действует</option></select><a class="btn secondary export-btn" href="/api/documents/export">⇩ Excel</a><button class="btn primary responsible-only" data-add="document">+ Добавить документ</button></div>
+        <div class="panel table-wrap"><table><thead><tr><th>Документ</th><th>Водитель / автомобиль</th><th>Период действия</th><th>Статус</th><th class="responsible-only">Действия</th></tr></thead><tbody id="documents-body"></tbody></table></div>
+      </section>
+
+      <section id="page-drivers" class="page">
+        <div class="toolbar"><p>Сотрудники, допущенные к управлению транспортом</p><button class="btn primary responsible-only" data-add="driver">+ Добавить водителя</button></div>
+        <div class="panel table-wrap"><table><thead><tr><th>ФИО</th><th>Табельный номер</th><th>Телефон</th><th class="responsible-only">Действия</th></tr></thead><tbody id="drivers-body"></tbody></table></div>
+      </section>
+
+      <section id="page-vehicles" class="page">
+        <div class="toolbar"><p>Автомобили, находящиеся на контроле</p><button class="btn primary responsible-only" data-add="vehicle">+ Добавить автомобиль</button></div>
+        <div class="panel table-wrap"><table><thead><tr><th>Госномер</th><th>Марка и модель</th><th>VIN</th><th class="responsible-only">Действия</th></tr></thead><tbody id="vehicles-body"></tbody></table></div>
+      </section>
+
+      <section id="page-notifications" class="page">
+        <div class="toolbar"><p>События формируются автоматически каждый день</p><button id="read-all" class="btn secondary">Отметить всё прочитанным</button></div>
+        <div class="panel"><div id="all-notifications" class="notice-list large"></div></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="entity-dialog"><form id="entity-form"><div class="dialog-head"><div><h2 id="dialog-title"></h2><p id="dialog-subtitle"></p></div><button type="button" class="icon-btn" data-close>×</button></div><div id="form-fields" class="form-grid"></div><div id="form-error" class="form-error"></div><div class="dialog-actions"><button type="button" class="btn secondary" data-close>Отмена</button><button type="submit" class="btn primary">Сохранить</button></div></form></dialog>
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
