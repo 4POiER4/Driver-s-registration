@@ -102,3 +102,43 @@ def test_waybill_form_and_template_export(responsible):
     assert sheet["D33"].value == "Минск"
     assert sheet["H33"].value == "Жодино"
     assert str(sheet.print_area) == "'Лист1'!$A$1:$Z$48"
+
+
+def test_car_and_bus_waybill_templates(responsible):
+    driver_id = responsible.get("/api/drivers").json()[0]["id"]
+    vehicle_id = responsible.get("/api/vehicles").json()[0]["id"]
+    today = date.today()
+    for waybill_type, number, expected_sheet in (
+        ("car", "PL-CAR-001", "Путевой лист легкового служебн "),
+        ("bus", "PL-BUS-001", "Путевой лист автобуса "),
+    ):
+        payload = {
+            "number": number, "waybill_type": waybill_type,
+            "waybill_date": today.isoformat(), "period_end": (today + timedelta(days=5)).isoformat(),
+            "driver_id": driver_id, "vehicle_id": vehicle_id,
+            "daily_records": [{
+                "record_date": today.isoformat(), "departure_time": "07:30", "return_time": "18:15",
+                "odometer_out": 2000, "odometer_in": 2050,
+                "fuel_out_liters": 45, "fuel_in_liters": 18, "refueled_liters": 10,
+                "normative_consumption": 7.5, "actual_consumption": 8, "fuel_difference": 0.5,
+            }],
+            "trips": [{
+                "trip_date": today.isoformat(), "origin": "Минск", "destination": "Молодечно",
+                "distance_km": 50, "customer_name": "Заказчик", "calculation_note": "Служебная поездка",
+            }],
+        }
+        created = responsible.post("/api/waybills", json=payload)
+        assert created.status_code == 201
+        export = responsible.get(f"/api/waybills/{created.json()['id']}/export")
+        assert export.status_code == 200
+        workbook = load_workbook(BytesIO(export.content), data_only=False)
+        sheet = workbook.active
+        assert sheet.title == expected_sheet
+        assert sheet["M1"].value == number
+        assert "за период с" in sheet["H5"].value
+        assert sheet["B13"].value == "07:30"
+        assert sheet["G13"].value == 50
+        assert sheet["H13"].value == 45
+        assert sheet["B34"].value == "Минск"
+        assert sheet["G34"].value == "Молодечно"
+        assert sheet["K34"].value == 50

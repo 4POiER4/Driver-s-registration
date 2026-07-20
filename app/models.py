@@ -90,7 +90,9 @@ class Waybill(Base):
     __tablename__ = "waybills"
     id: Mapped[int] = mapped_column(primary_key=True)
     number: Mapped[str] = mapped_column(String(50), unique=True, index=True)
+    waybill_type: Mapped[str] = mapped_column(String(20), default="electric", index=True)
     waybill_date: Mapped[date] = mapped_column(Date, index=True)
+    period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     driver_id: Mapped[int] = mapped_column(ForeignKey("drivers.id"), index=True)
     vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id"), index=True)
     battery_capacity: Mapped[float] = mapped_column(Float, default=60)
@@ -116,6 +118,9 @@ class Waybill(Base):
     trips: Mapped[list["WaybillTrip"]] = relationship(
         back_populates="waybill", cascade="all, delete-orphan", order_by="WaybillTrip.position"
     )
+    daily_records: Mapped[list["WaybillDailyRecord"]] = relationship(
+        back_populates="waybill", cascade="all, delete-orphan", order_by="WaybillDailyRecord.position"
+    )
 
 
 class WaybillTrip(Base):
@@ -131,3 +136,23 @@ class WaybillTrip(Base):
     customer_name: Mapped[str | None] = mapped_column(String(180), nullable=True)
     calculation_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
     waybill: Mapped[Waybill] = relationship(back_populates="trips")
+
+
+class WaybillDailyRecord(Base):
+    __tablename__ = "waybill_daily_records"
+    __table_args__ = (UniqueConstraint("waybill_id", "position", name="uq_waybill_daily_position"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    waybill_id: Mapped[int] = mapped_column(ForeignKey("waybills.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    record_date: Mapped[date] = mapped_column(Date)
+    departure_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    return_time: Mapped[time | None] = mapped_column(Time, nullable=True)
+    odometer_out: Mapped[float | None] = mapped_column(Float, nullable=True)
+    odometer_in: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fuel_out_liters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fuel_in_liters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    refueled_liters: Mapped[float | None] = mapped_column(Float, nullable=True)
+    normative_consumption: Mapped[float | None] = mapped_column(Float, nullable=True)
+    actual_consumption: Mapped[float | None] = mapped_column(Float, nullable=True)
+    fuel_difference: Mapped[float | None] = mapped_column(Float, nullable=True)
+    waybill: Mapped[Waybill] = relationship(back_populates="daily_records")

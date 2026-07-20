@@ -1,4 +1,5 @@
 from datetime import date, time
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -70,9 +71,31 @@ class WaybillTripInput(BaseModel):
     calculation_note: str | None = Field(default=None, max_length=255)
 
 
+class WaybillDailyInput(BaseModel):
+    record_date: date
+    departure_time: time | None = None
+    return_time: time | None = None
+    odometer_out: float | None = Field(default=None, ge=0)
+    odometer_in: float | None = Field(default=None, ge=0)
+    fuel_out_liters: float | None = Field(default=None, ge=0)
+    fuel_in_liters: float | None = Field(default=None, ge=0)
+    refueled_liters: float | None = Field(default=None, ge=0)
+    normative_consumption: float | None = Field(default=None, ge=0)
+    actual_consumption: float | None = Field(default=None, ge=0)
+    fuel_difference: float | None = None
+
+    @model_validator(mode="after")
+    def validate_odometer(self):
+        if self.odometer_out is not None and self.odometer_in is not None and self.odometer_in < self.odometer_out:
+            raise ValueError("Конечное показание спидометра не может быть меньше начального")
+        return self
+
+
 class WaybillCreate(BaseModel):
     number: str = Field(min_length=1, max_length=50)
+    waybill_type: Literal["electric", "car", "bus"] = "electric"
     waybill_date: date
+    period_end: date | None = None
     driver_id: int
     vehicle_id: int
     battery_capacity: float = Field(default=60, gt=0)
@@ -89,10 +112,15 @@ class WaybillCreate(BaseModel):
     charging_location: str | None = Field(default=None, max_length=255)
     actual_consumption: float | None = Field(default=None, ge=0)
     notes: str | None = None
-    trips: list[WaybillTripInput] = Field(default_factory=list, max_length=13)
+    trips: list[WaybillTripInput] = Field(default_factory=list, max_length=22)
+    daily_records: list[WaybillDailyInput] = Field(default_factory=list, max_length=15)
 
     @model_validator(mode="after")
     def validate_readings(self):
         if self.odometer_out is not None and self.odometer_in is not None and self.odometer_in < self.odometer_out:
             raise ValueError("Показание одометра при возвращении не может быть меньше начального")
+        if self.period_end is not None and self.period_end < self.waybill_date:
+            raise ValueError("Конец периода не может быть раньше его начала")
+        if self.waybill_type == "electric" and len(self.trips) > 13:
+            raise ValueError("Для электромобиля предусмотрено не более 13 маршрутов")
         return self

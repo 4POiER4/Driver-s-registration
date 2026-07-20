@@ -13,13 +13,17 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .database import get_db
 from .dependencies import get_current_user, require_responsible
-from .models import Document, DocumentType, Driver, Notification, User, Vehicle, Waybill, WaybillTrip
+from .models import Document, DocumentType, Driver, Notification, User, Vehicle, Waybill, WaybillDailyRecord, WaybillTrip
 from .notifications import TYPE_LABELS, document_status, refresh_notifications, subject_name
 from .schemas import DocumentCreate, DriverCreate, LoginRequest, UserOut, VehicleCreate, WaybillCreate
 from .security import create_access_token, verify_password
 
 router = APIRouter(prefix="/api")
-WAYBILL_TEMPLATE = Path(__file__).resolve().parents[1] / "Путевой лист электромобиль.xlsx"
+WAYBILL_TEMPLATES = {
+    "electric": Path(__file__).resolve().parents[1] / "Путевой лист электромобиль.xlsx",
+    "car": Path(__file__).resolve().parents[1] / "Путевой лист автомобиль.xlsx",
+    "bus": Path(__file__).resolve().parents[1] / "Путевой лист автобус.xlsx",
+}
 
 
 def clean_optional(value: str | None) -> str | None:
@@ -48,8 +52,17 @@ def waybill_dict(item: Waybill) -> dict:
     mileage = None
     if item.odometer_out is not None and item.odometer_in is not None:
         mileage = round(item.odometer_in - item.odometer_out, 2)
+    elif item.daily_records:
+        daily_mileage = [
+            record.odometer_in - record.odometer_out
+            for record in item.daily_records
+            if record.odometer_out is not None and record.odometer_in is not None
+        ]
+        mileage = round(sum(daily_mileage), 2) if daily_mileage else None
     return {
-        "id": item.id, "number": item.number, "waybill_date": item.waybill_date.isoformat(),
+        "id": item.id, "number": item.number, "waybill_type": item.waybill_type,
+        "waybill_date": item.waybill_date.isoformat(),
+        "period_end": item.period_end.isoformat() if item.period_end else None,
         "driver_id": item.driver_id, "driver_name": item.driver.full_name,
         "vehicle_id": item.vehicle_id,
         "vehicle_name": f"{item.vehicle.registration_number} — {item.vehicle.make_model}",
@@ -67,6 +80,16 @@ def waybill_dict(item: Waybill) -> dict:
             "destination": trip.destination, "distance_km": trip.distance_km,
             "customer_name": trip.customer_name, "calculation_note": trip.calculation_note,
         } for trip in item.trips],
+        "daily_records": [{
+            "record_date": record.record_date.isoformat(),
+            "departure_time": record.departure_time.strftime("%H:%M") if record.departure_time else None,
+            "return_time": record.return_time.strftime("%H:%M") if record.return_time else None,
+            "odometer_out": record.odometer_out, "odometer_in": record.odometer_in,
+            "fuel_out_liters": record.fuel_out_liters, "fuel_in_liters": record.fuel_in_liters,
+            "refueled_liters": record.refueled_liters,
+            "normative_consumption": record.normative_consumption,
+            "actual_consumption": record.actual_consumption, "fuel_difference": record.fuel_difference,
+        } for record in item.daily_records],
     }
 
 
@@ -74,6 +97,12 @@ def replace_waybill_trips(item: Waybill, data: WaybillCreate) -> None:
     item.trips.clear()
     for position, trip in enumerate(data.trips, 1):
         item.trips.append(WaybillTrip(position=position, **trip.model_dump()))
+
+
+def replace_waybill_daily_records(item: Waybill, data: WaybillCreate) -> None:
+    item.daily_records.clear()
+    for position, record in enumerate(data.daily_records, 1):
+        item.daily_records.append(WaybillDailyRecord(position=position, **record.model_dump()))
 
 
 def validate_document_reference(db: Session, data: DocumentCreate, exclude_id: int | None = None) -> None:
@@ -295,7 +324,7 @@ def delete_document(item_id: int, db: Session = Depends(get_db), _: User = Depen
 def list_waybills(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     items = db.scalars(
         select(Waybill)
-        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips))
+        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips), selectinload(Waybill.daily_records))
         .order_by(Waybill.waybill_date.desc(), Waybill.number.desc())
     ).unique().all()
     return [waybill_dict(item) for item in items]
@@ -313,8 +342,9 @@ def create_waybill(data: WaybillCreate, db: Session = Depends(get_db), user: Use
     validate_waybill_references(db, data)
     if db.scalar(select(Waybill).where(Waybill.number == data.number)):
         raise HTTPException(409, "Путевой лист с таким номером уже существует")
-    item = Waybill(**data.model_dump(exclude={"trips"}), updated_by_id=user.id)
+    item = Waybill(**data.model_dump(exclude={"trips", "daily_records"}), updated_by_id=user.id)
     replace_waybill_trips(item, data)
+    replace_waybill_daily_records(item, data)
     db.add(item)
     try:
         db.commit()
@@ -327,7 +357,7 @@ def create_waybill(data: WaybillCreate, db: Session = Depends(get_db), user: Use
 
 @router.put("/waybills/{item_id}")
 def update_waybill(item_id: int, data: WaybillCreate, db: Session = Depends(get_db), user: User = Depends(require_responsible)):
-    item = db.scalar(select(Waybill).options(selectinload(Waybill.trips)).where(Waybill.id == item_id))
+    item = db.scalar(select(Waybill).options(selectinload(Waybill.trips), selectinload(Waybill.daily_records)).where(Waybill.id == item_id))
     if not item:
         raise HTTPException(404, "Путевой лист не найден")
     validate_waybill_references(db, data)
@@ -335,12 +365,14 @@ def update_waybill(item_id: int, data: WaybillCreate, db: Session = Depends(get_
     if duplicate:
         raise HTTPException(409, "Путевой лист с таким номером уже существует")
     try:
-        for key, value in data.model_dump(exclude={"trips"}).items():
+        for key, value in data.model_dump(exclude={"trips", "daily_records"}).items():
             setattr(item, key, value)
         item.updated_by_id = user.id
         item.trips.clear()
+        item.daily_records.clear()
         db.flush()
         replace_waybill_trips(item, data)
+        replace_waybill_daily_records(item, data)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -358,38 +390,28 @@ def delete_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depend
     return {"ok": True}
 
 
-@router.get("/waybills/{item_id}/export")
-def export_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    item = db.scalar(
-        select(Waybill)
-        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips))
-        .where(Waybill.id == item_id)
-    )
-    if not item:
-        raise HTTPException(404, "Путевой лист не найден")
-    if not WAYBILL_TEMPLATE.exists():
-        raise HTTPException(500, "Шаблон путевого листа не найден")
-    workbook = load_workbook(WAYBILL_TEMPLATE)
-    sheet = workbook.active
+def duty_duration(record_date: date, departure, returned) -> str:
+    if not departure or not returned:
+        return ""
+    start = datetime.combine(record_date, departure)
+    end = datetime.combine(record_date, returned)
+    if end < start:
+        end += timedelta(days=1)
+    minutes = int((end - start).total_seconds() // 60)
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def fill_electric_waybill(sheet, item: Waybill, license_number: str) -> None:
     sheet["L5"] = item.number
     sheet["I6"] = item.waybill_date
     sheet["I6"].number_format = "DD.MM.YYYY"
     sheet["H8"] = f"Электромобиль  {item.vehicle.make_model}   {item.vehicle.registration_number}"
     sheet["H11"] = f"Емкость батареи                {item.battery_capacity:.2f}  КВт/ч"
     sheet["J13"] = item.driver.full_name
-    license_document = db.scalar(select(Document).where(
-        Document.driver_id == item.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
-    ))
-    sheet["U13"] = license_document.number if license_document and license_document.number else ""
+    sheet["U13"] = license_number
     sheet["A23"] = item.departure_time.strftime("%H:%M") if item.departure_time else ""
     sheet["B23"] = item.return_time.strftime("%H:%M") if item.return_time else ""
-    if item.departure_time and item.return_time:
-        start = datetime.combine(item.waybill_date, item.departure_time)
-        end = datetime.combine(item.waybill_date, item.return_time)
-        if end < start:
-            end += timedelta(days=1)
-        minutes = int((end - start).total_seconds() // 60)
-        sheet["C23"] = f"{minutes // 60:02d}:{minutes % 60:02d}"
+    sheet["C23"] = duty_duration(item.waybill_date, item.departure_time, item.return_time)
     sheet["D23"] = item.odometer_out
     sheet["E23"] = item.odometer_in
     sheet["F23"] = (item.odometer_in - item.odometer_out) if item.odometer_in is not None and item.odometer_out is not None else None
@@ -418,13 +440,80 @@ def export_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depend
         sheet[f"N{row}"] = trip.customer_name or ""
         sheet[f"S{row}"] = trip.calculation_note or ""
     sheet.print_area = "A1:Z48"
+
+
+def fill_fuel_waybill(sheet, item: Waybill, license_number: str) -> None:
+    period_end = item.period_end or item.waybill_date
+    sheet["M1"] = item.number
+    sheet["A5"] = 'РУП "Белнипиэнергопром"'
+    sheet["H5"] = f"за период с {item.waybill_date.strftime('%d.%m.%Y')} по {period_end.strftime('%d.%m.%Y')}"
+    sheet["O2"] = f"Автомобиль  {item.vehicle.make_model}  {item.vehicle.registration_number}"
+    sheet["O5"] = f"Водитель  {item.driver.full_name}"
+    sheet["O8"] = f"Водительское удостоверение  {license_number}"
+    for row in range(13, 28):
+        for column in ("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L", "M", "N"):
+            sheet[f"{column}{row}"] = ""
+    for row, record in zip(range(13, 28), item.daily_records):
+        sheet[f"A{row}"] = record.record_date
+        sheet[f"A{row}"].number_format = "DD.MM"
+        sheet[f"B{row}"] = record.departure_time.strftime("%H:%M") if record.departure_time else ""
+        sheet[f"C{row}"] = record.return_time.strftime("%H:%M") if record.return_time else ""
+        sheet[f"D{row}"] = duty_duration(record.record_date, record.departure_time, record.return_time)
+        sheet[f"E{row}"] = record.odometer_out
+        sheet[f"F{row}"] = record.odometer_in
+        sheet[f"G{row}"] = (record.odometer_in - record.odometer_out) if record.odometer_in is not None and record.odometer_out is not None else None
+        sheet[f"H{row}"] = record.fuel_out_liters
+        sheet[f"I{row}"] = record.fuel_in_liters
+        sheet[f"J{row}"] = record.refueled_liters
+        sheet[f"L{row}"] = record.normative_consumption
+        sheet[f"M{row}"] = record.actual_consumption
+        difference = record.fuel_difference
+        if difference is None and record.actual_consumption is not None and record.normative_consumption is not None:
+            difference = record.actual_consumption - record.normative_consumption
+        sheet[f"N{row}"] = difference
+    for row in range(34, 56):
+        for column in ("A", "B", "G", "K", "N", "S"):
+            sheet[f"{column}{row}"] = ""
+    for row, trip in zip(range(34, 56), item.trips):
+        sheet[f"A{row}"] = trip.trip_date
+        sheet[f"A{row}"].number_format = "DD.MM"
+        sheet[f"B{row}"] = trip.origin
+        sheet[f"G{row}"] = trip.destination
+        sheet[f"K{row}"] = trip.distance_km
+        sheet[f"N{row}"] = trip.customer_name or ""
+        sheet[f"S{row}"] = trip.calculation_note or ""
+    sheet.print_area = "A1:W56"
+
+
+@router.get("/waybills/{item_id}/export")
+def export_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    item = db.scalar(
+        select(Waybill)
+        .options(joinedload(Waybill.driver), joinedload(Waybill.vehicle), selectinload(Waybill.trips), selectinload(Waybill.daily_records))
+        .where(Waybill.id == item_id)
+    )
+    if not item:
+        raise HTTPException(404, "Путевой лист не найден")
+    template = WAYBILL_TEMPLATES.get(item.waybill_type)
+    if not template or not template.exists():
+        raise HTTPException(500, "Шаблон путевого листа не найден")
+    workbook = load_workbook(template)
+    sheet = workbook.active
+    license_document = db.scalar(select(Document).where(
+        Document.driver_id == item.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
+    ))
+    license_number = license_document.number if license_document and license_document.number else ""
+    if item.waybill_type == "electric":
+        fill_electric_waybill(sheet, item, license_number)
+    else:
+        fill_fuel_waybill(sheet, item, license_number)
     sheet.page_setup.orientation = "landscape"
     sheet.page_setup.fitToWidth = 1
     sheet.page_setup.fitToHeight = 1
     output = BytesIO()
     workbook.save(output)
     output.seek(0)
-    filename = f"waybill_{item.number}_{item.waybill_date.isoformat()}.xlsx"
+    filename = f"waybill_{item.waybill_type}_{item.number}_{item.waybill_date.isoformat()}.xlsx"
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

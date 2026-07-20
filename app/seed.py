@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 
 from .config import settings
 from .database import Base, SessionLocal, engine
@@ -8,6 +8,15 @@ from .security import hash_password
 
 def seed() -> None:
     Base.metadata.create_all(engine)
+    columns = {column["name"] for column in inspect(engine).get_columns("waybills")}
+    migrations = {
+        "waybill_type": "ALTER TABLE waybills ADD COLUMN waybill_type VARCHAR(20) NOT NULL DEFAULT 'electric'",
+        "period_end": "ALTER TABLE waybills ADD COLUMN period_end DATE NULL",
+    }
+    with engine.begin() as connection:
+        for column, statement in migrations.items():
+            if column not in columns:
+                connection.execute(text(statement))
     with SessionLocal() as db:
         accounts = [
             (settings.admin_username, "Ответственный за автопарк", settings.admin_password, UserRole.RESPONSIBLE),
