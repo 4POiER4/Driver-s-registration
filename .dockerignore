@@ -1,0 +1,11 @@
+.git
+.gitignore
+.pytest_cache
+.venv
+__pycache__
+tests
+drivers.db
+.env
+*.log
+*_backup.sql
+

@@ -169,6 +169,50 @@ docker compose up --build
 
 Также можно запустить файл `start.bat`. После запуска откройте <http://localhost:8151>.
 
+## Офлайн-установка Python-зависимостей
+
+Все Python-зависимости и их транзитивные зависимости уже сохранены в `vendor/wheels`. Это 43 готовых wheel-пакета для **Python 3.12, Linux x86_64**. Dockerfile устанавливает их командой с параметром `--no-index`, поэтому во время установки `pip` не подключается к PyPI.
+
+После получения проекта с GitHub на сервере достаточно выполнить:
+
+```bash
+docker compose build --no-cache app
+docker compose up -d
+```
+
+Проверить, что установка действительно не использует сеть, можно командой:
+
+```bash
+docker build --network=none --pull=false -t drivers-app .
+```
+
+Каталог `vendor/wheels` нужно добавлять в Git вместе с остальным проектом. Если изменился `requirements.txt`, офлайн-набор необходимо пересоздать на компьютере с интернетом:
+
+```powershell
+.\scripts\download_wheels.ps1
+```
+
+После этого новые или изменившиеся файлы из `vendor/wheels` следует закоммитить.
+
+### Базовые Docker-образы
+
+Wheel-пакеты исключают обращения `pip` к интернету, но Docker всё ещё должен иметь образы `python:3.12-slim` и `mysql:8.4`. Если сервер не может скачать их с Docker Hub, на другом компьютере выполните:
+
+```powershell
+docker pull python:3.12-slim
+docker pull mysql:8.4
+docker save -o drivers-base-images.tar python:3.12-slim mysql:8.4
+```
+
+Передайте `drivers-base-images.tar` на сервер и загрузите:
+
+```bash
+docker load -i drivers-base-images.tar
+docker compose up --build -d
+```
+
+Архив базовых образов может быть большим, поэтому его не следует загружать в GitHub.
+
 Остановка приложения:
 
 ```powershell
