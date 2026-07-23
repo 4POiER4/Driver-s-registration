@@ -3,7 +3,7 @@ const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
 const esc=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const labels={ok:'Действует',warning:'Скоро истекает',critical:'Критично',expired:'Просрочено'};
 const api=async(url,options={})=>{const r=await fetch('/api'+url,{headers:{'Content-Type':'application/json',...(options.headers||{})},...options});if(r.status===401){showLogin();throw new Error('Требуется авторизация')}const data=await r.json().catch(()=>({}));if(!r.ok){let msg=data.detail||'Ошибка запроса';if(Array.isArray(msg))msg=msg.map(x=>x.msg).join('. ');throw new Error(msg)}return data};
-const showLogin=()=>{$('#app').classList.add('hidden');$('#login-screen').classList.remove('hidden')};
+const showLogin=()=>{state.user=null;$('#app').classList.add('hidden');$('#login-screen').classList.remove('hidden')};
 const toast=msg=>{const el=$('#toast');el.textContent=msg;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2500)};
 const dateRu=s=>s?new Date(s+'T00:00:00').toLocaleDateString('ru-RU'):'—';
 
@@ -19,7 +19,9 @@ async function boot(){
   $$('.responsible-only').forEach(x=>x.classList.toggle('hidden',!isResponsible));
   updateClock();
   if(!state.clockTimer)state.clockTimer=setInterval(updateClock,1000);
-  await loadAll();
+  const versionBefore=(await api('/system/version')).revision;await loadAll();const versionAfter=(await api('/system/version')).revision;state.serverRevision=versionAfter;if(versionAfter!==versionBefore)await loadAll();
+  if(!state.changeTimer)state.changeTimer=setInterval(checkServerChanges,2000);
+  if(!state.refreshEventsBound){window.addEventListener('focus',checkServerChanges);document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkServerChanges()});state.refreshEventsBound=true}
 }
 
 function updateClock(){
@@ -30,9 +32,11 @@ function updateClock(){
 }
 
 async function loadAll(){
-  const [dash,drivers,vehicles,documents,waybills,notifications]=await Promise.all([api('/dashboard'),api('/drivers'),api('/vehicles'),api('/documents'),api('/waybills'),api('/notifications')]);
-  Object.assign(state,{drivers,vehicles,documents,waybills,notifications});renderDashboard(dash);renderDrivers();renderVehicles();renderDocuments();renderWaybills();renderNotifications();
+  if(state.loading)return;state.loading=true;
+  try{const [dash,drivers,vehicles,documents,waybills,notifications]=await Promise.all([api('/dashboard'),api('/drivers'),api('/vehicles'),api('/documents'),api('/waybills'),api('/notifications')]);Object.assign(state,{drivers,vehicles,documents,waybills,notifications});renderDashboard(dash);renderDrivers();renderVehicles();renderDocuments();renderWaybills();renderNotifications()}finally{state.loading=false}
 }
+
+async function checkServerChanges(){if(!state.user||state.loading||document.hidden||$('#entity-dialog').open)return;try{const current=(await api('/system/version')).revision;if(state.serverRevision===null||state.serverRevision===undefined){state.serverRevision=current;return}if(current!==state.serverRevision){state.serverRevision=current;await loadAll()}}catch{}}
 
 function renderDashboard(d){
   $('#stat-drivers').textContent=d.drivers;$('#stat-vehicles').textContent=d.vehicles;$('#stat-documents').textContent=d.documents;$('#stat-alerts').textContent=d.statuses.warning+d.statuses.critical+d.statuses.expired;
@@ -113,7 +117,7 @@ $('#entity-form').onsubmit=async e=>{
 
 document.addEventListener('click',async e=>{
   const map=[['editDriver','driver','drivers'],['editVehicle','vehicle','vehicles'],['editDocument','document','documents'],['editWaybill','waybill','waybills']];for(const [key,type,list] of map)if(e.target.dataset[key])openForm(type,state[list].find(x=>x.id===+e.target.dataset[key]));
-  const dels=[['deleteDriver','drivers'],['deleteVehicle','vehicles'],['deleteDocument','documents'],['deleteWaybill','waybills']];for(const [key,path] of dels)if(e.target.dataset[key]&&confirm('Удалить запись? Связанные данные также будут удалены.')){try{await api(`/${path}/${e.target.dataset[key]}`,{method:'DELETE'});toast('Запись удалена');await loadAll()}catch(err){toast(err.message)}}
+  const dels=[['deleteDriver','drivers'],['deleteVehicle','vehicles'],['deleteDocument','documents'],['deleteWaybill','waybills']];for(const [key,path] of dels)if(e.target.dataset[key]){const historical=['drivers','vehicles'].includes(path),message=historical?'Удалить запись? Данные в старых путевых листах будут сохранены.':'Удалить запись? Связанные данные также будут удалены.';if(confirm(message)){try{await api(`/${path}/${e.target.dataset[key]}`,{method:'DELETE'});toast('Запись удалена');await loadAll()}catch(err){toast(err.message)}}}
   if(e.target.classList.contains('remove-trip')){e.target.closest('.trip-row').remove();$$('#trip-rows .trip-row').forEach((row,index)=>row.firstElementChild.textContent=index+1)}
   if(e.target.classList.contains('remove-daily')){e.target.closest('.daily-row').remove();$$('#daily-rows .daily-row').forEach((row,index)=>row.firstElementChild.textContent=index+1)}
   const notice=e.target.closest('[data-notice]');if(notice){await api(`/notifications/${notice.dataset.notice}/read`,{method:'POST'});await loadAll()}

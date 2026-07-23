@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .api import router
+from .change_tracking import bump_revision
 from .config import settings
 from .database import SessionLocal
 from .notifications import refresh_notifications
@@ -33,6 +34,19 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def track_shared_changes(request: Request, call_next):
+    response = await call_next(request)
+    shared_prefixes = ("/api/drivers", "/api/vehicles", "/api/documents", "/api/waybills", "/api/notifications")
+    if request.method in {"POST", "PUT", "DELETE", "PATCH"} and response.status_code < 400 and request.url.path.startswith(shared_prefixes):
+        with SessionLocal() as db:
+            bump_revision(db)
+            db.commit()
+    return response
+
+
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
 templates = Jinja2Templates(directory=BASE_DIR / "templates")
@@ -46,4 +60,3 @@ def index(request: Request):
 @app.get("/health")
 def health():
     return {"status": "ok"}
-

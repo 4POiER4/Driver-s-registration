@@ -61,7 +61,7 @@ class Document(Base):
     __table_args__ = (UniqueConstraint("document_type", "driver_id", "vehicle_id", name="uq_subject_document"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     document_type: Mapped[DocumentType] = mapped_column(Enum(DocumentType), index=True)
-    number: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    number: Mapped[str | None] = mapped_column(String(100), unique=True, nullable=True)
     valid_from: Mapped[date] = mapped_column(Date)
     valid_until: Mapped[date] = mapped_column(Date, index=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -93,8 +93,11 @@ class Waybill(Base):
     waybill_type: Mapped[str] = mapped_column(String(20), default="electric", index=True)
     waybill_date: Mapped[date] = mapped_column(Date, index=True)
     period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
-    driver_id: Mapped[int] = mapped_column(ForeignKey("drivers.id"), index=True)
-    vehicle_id: Mapped[int] = mapped_column(ForeignKey("vehicles.id"), index=True)
+    driver_id: Mapped[int | None] = mapped_column(ForeignKey("drivers.id"), index=True, nullable=True)
+    vehicle_id: Mapped[int | None] = mapped_column(ForeignKey("vehicles.id"), index=True, nullable=True)
+    driver_name_snapshot: Mapped[str | None] = mapped_column(String(180), nullable=True)
+    driver_license_snapshot: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    vehicle_name_snapshot: Mapped[str | None] = mapped_column(String(220), nullable=True)
     battery_capacity: Mapped[float] = mapped_column(Float, default=60)
     departure_time: Mapped[time | None] = mapped_column(Time, nullable=True)
     return_time: Mapped[time | None] = mapped_column(Time, nullable=True)
@@ -112,8 +115,8 @@ class Waybill(Base):
     updated_by_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
-    driver: Mapped[Driver] = relationship()
-    vehicle: Mapped[Vehicle] = relationship()
+    driver: Mapped[Driver | None] = relationship()
+    vehicle: Mapped[Vehicle | None] = relationship()
     updated_by: Mapped[User] = relationship()
     trips: Mapped[list["WaybillTrip"]] = relationship(
         back_populates="waybill", cascade="all, delete-orphan", order_by="WaybillTrip.position"
@@ -156,3 +159,10 @@ class WaybillDailyRecord(Base):
     actual_consumption: Mapped[float | None] = mapped_column(Float, nullable=True)
     fuel_difference: Mapped[float | None] = mapped_column(Float, nullable=True)
     waybill: Mapped[Waybill] = relationship(back_populates="daily_records")
+
+
+class SystemState(Base):
+    __tablename__ = "system_state"
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

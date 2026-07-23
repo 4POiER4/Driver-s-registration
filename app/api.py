@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from .database import get_db
 from .dependencies import get_current_user, require_responsible
-from .models import Document, DocumentType, Driver, Notification, User, Vehicle, Waybill, WaybillDailyRecord, WaybillTrip
+from .models import Document, DocumentType, Driver, Notification, SystemState, User, Vehicle, Waybill, WaybillDailyRecord, WaybillTrip
 from .notifications import TYPE_LABELS, document_status, refresh_notifications, subject_name
 from .schemas import DocumentCreate, DriverCreate, LoginRequest, UserOut, VehicleCreate, WaybillCreate
 from .security import create_access_token, verify_password
@@ -63,9 +63,13 @@ def waybill_dict(item: Waybill) -> dict:
         "id": item.id, "number": item.number, "waybill_type": item.waybill_type,
         "waybill_date": item.waybill_date.isoformat(),
         "period_end": item.period_end.isoformat() if item.period_end else None,
-        "driver_id": item.driver_id, "driver_name": item.driver.full_name,
+        "driver_id": item.driver_id,
+        "driver_name": item.driver.full_name if item.driver else (item.driver_name_snapshot or "Удалённый водитель"),
         "vehicle_id": item.vehicle_id,
-        "vehicle_name": f"{item.vehicle.registration_number} — {item.vehicle.make_model}",
+        "vehicle_name": (
+            f"{item.vehicle.registration_number} — {item.vehicle.make_model}"
+            if item.vehicle else (item.vehicle_name_snapshot or "Удалённый автомобиль")
+        ),
         "battery_capacity": item.battery_capacity,
         "departure_time": item.departure_time.strftime("%H:%M") if item.departure_time else None,
         "return_time": item.return_time.strftime("%H:%M") if item.return_time else None,
@@ -116,6 +120,15 @@ def validate_document_reference(db: Session, data: DocumentCreate, exclude_id: i
         query = query.where(Document.id != exclude_id)
     if db.scalar(query):
         raise HTTPException(409, "Документ этого типа для выбранного объекта уже существует")
+    normalized_number = clean_optional(data.number)
+    if normalized_number:
+        number_query = select(Document).where(
+            func.lower(func.trim(Document.number)) == normalized_number.lower()
+        )
+        if exclude_id is not None:
+            number_query = number_query.where(Document.id != exclude_id)
+        if db.scalar(number_query):
+            raise HTTPException(409, "Документ с таким номером уже существует")
 
 
 @router.post("/auth/login")
@@ -137,6 +150,12 @@ def logout(response: Response):
 @router.get("/auth/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)):
     return user
+
+
+@router.get("/system/version")
+def system_version(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    state = db.get(SystemState, 1)
+    return {"revision": state.revision if state else 0}
 
 
 @router.get("/dashboard")
@@ -186,6 +205,15 @@ def update_driver(item_id: int, data: DriverCreate, db: Session = Depends(get_db
 def delete_driver(item_id: int, db: Session = Depends(get_db), _: User = Depends(require_responsible)):
     item = db.get(Driver, item_id)
     if not item: raise HTTPException(404, "Водитель не найден")
+    license_document = db.scalar(select(Document).where(
+        Document.driver_id == item_id, Document.document_type == DocumentType.DRIVER_LICENSE
+    ))
+    license_number = license_document.number if license_document and license_document.number else None
+    for waybill in db.scalars(select(Waybill).where(Waybill.driver_id == item_id)).all():
+        waybill.driver_name_snapshot = item.full_name
+        waybill.driver_license_snapshot = license_number
+        waybill.driver_id = None
+    db.flush()
     db.delete(item); db.commit(); return {"ok": True}
 
 
@@ -218,6 +246,11 @@ def update_vehicle(item_id: int, data: VehicleCreate, db: Session = Depends(get_
 def delete_vehicle(item_id: int, db: Session = Depends(get_db), _: User = Depends(require_responsible)):
     item = db.get(Vehicle, item_id)
     if not item: raise HTTPException(404, "Автомобиль не найден")
+    snapshot = f"{item.registration_number} — {item.make_model}"
+    for waybill in db.scalars(select(Waybill).where(Waybill.vehicle_id == item_id)).all():
+        waybill.vehicle_name_snapshot = snapshot
+        waybill.vehicle_id = None
+    db.flush()
     db.delete(item); db.commit(); return {"ok": True}
 
 
@@ -293,10 +326,12 @@ def export_documents(db: Session = Depends(get_db), _: User = Depends(get_curren
 @router.post("/documents", status_code=201)
 def create_document(data: DocumentCreate, db: Session = Depends(get_db), user: User = Depends(require_responsible)):
     validate_document_reference(db, data)
-    item = Document(**data.model_dump(), updated_by_id=user.id)
+    values = data.model_dump()
+    values["number"] = clean_optional(data.number)
+    item = Document(**values, updated_by_id=user.id)
     db.add(item)
     try: db.commit(); db.refresh(item)
-    except IntegrityError: db.rollback(); raise HTTPException(409, "Документ этого типа для выбранного объекта уже существует")
+    except IntegrityError: db.rollback(); raise HTTPException(409, "Номер документа или документ этого типа уже существует")
     refresh_notifications(db)
     return {"id": item.id}
 
@@ -307,9 +342,10 @@ def update_document(item_id: int, data: DocumentCreate, db: Session = Depends(ge
     if not item: raise HTTPException(404, "Документ не найден")
     validate_document_reference(db, data, exclude_id=item_id)
     for key, value in data.model_dump().items(): setattr(item, key, value)
+    item.number = clean_optional(data.number)
     item.updated_by_id = user.id
     try: db.commit()
-    except IntegrityError: db.rollback(); raise HTTPException(409, "Документ этого типа для выбранного объекта уже существует")
+    except IntegrityError: db.rollback(); raise HTTPException(409, "Номер документа или документ этого типа уже существует")
     refresh_notifications(db); return {"ok": True}
 
 
@@ -337,12 +373,29 @@ def validate_waybill_references(db: Session, data: WaybillCreate) -> None:
         raise HTTPException(404, "Автомобиль не найден")
 
 
+def waybill_snapshots(db: Session, data: WaybillCreate) -> dict:
+    driver = db.get(Driver, data.driver_id)
+    vehicle = db.get(Vehicle, data.vehicle_id)
+    license_document = db.scalar(select(Document).where(
+        Document.driver_id == data.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
+    ))
+    return {
+        "driver_name_snapshot": driver.full_name,
+        "driver_license_snapshot": license_document.number if license_document else None,
+        "vehicle_name_snapshot": f"{vehicle.registration_number} — {vehicle.make_model}",
+    }
+
+
 @router.post("/waybills", status_code=201)
 def create_waybill(data: WaybillCreate, db: Session = Depends(get_db), user: User = Depends(require_responsible)):
     validate_waybill_references(db, data)
     if db.scalar(select(Waybill).where(Waybill.number == data.number)):
         raise HTTPException(409, "Путевой лист с таким номером уже существует")
-    item = Waybill(**data.model_dump(exclude={"trips", "daily_records"}), updated_by_id=user.id)
+    item = Waybill(
+        **data.model_dump(exclude={"trips", "daily_records"}),
+        **waybill_snapshots(db, data),
+        updated_by_id=user.id,
+    )
     replace_waybill_trips(item, data)
     replace_waybill_daily_records(item, data)
     db.add(item)
@@ -366,6 +419,8 @@ def update_waybill(item_id: int, data: WaybillCreate, db: Session = Depends(get_
         raise HTTPException(409, "Путевой лист с таким номером уже существует")
     try:
         for key, value in data.model_dump(exclude={"trips", "daily_records"}).items():
+            setattr(item, key, value)
+        for key, value in waybill_snapshots(db, data).items():
             setattr(item, key, value)
         item.updated_by_id = user.id
         item.trips.clear()
@@ -401,13 +456,23 @@ def duty_duration(record_date: date, departure, returned) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+def historical_driver_name(item: Waybill) -> str:
+    return item.driver.full_name if item.driver else (item.driver_name_snapshot or "Удалённый водитель")
+
+
+def historical_vehicle_name(item: Waybill) -> str:
+    if item.vehicle:
+        return f"{item.vehicle.make_model}  {item.vehicle.registration_number}"
+    return item.vehicle_name_snapshot or "Удалённый автомобиль"
+
+
 def fill_electric_waybill(sheet, item: Waybill, license_number: str) -> None:
     sheet["L5"] = item.number
     sheet["I6"] = item.waybill_date
     sheet["I6"].number_format = "DD.MM.YYYY"
-    sheet["H8"] = f"Электромобиль  {item.vehicle.make_model}   {item.vehicle.registration_number}"
+    sheet["H8"] = f"Электромобиль  {historical_vehicle_name(item)}"
     sheet["H11"] = f"Емкость батареи                {item.battery_capacity:.2f}  КВт/ч"
-    sheet["J13"] = item.driver.full_name
+    sheet["J13"] = historical_driver_name(item)
     sheet["U13"] = license_number
     sheet["A23"] = item.departure_time.strftime("%H:%M") if item.departure_time else ""
     sheet["B23"] = item.return_time.strftime("%H:%M") if item.return_time else ""
@@ -447,8 +512,8 @@ def fill_fuel_waybill(sheet, item: Waybill, license_number: str) -> None:
     sheet["M1"] = item.number
     sheet["A5"] = 'РУП "Белнипиэнергопром"'
     sheet["H5"] = f"за период с {item.waybill_date.strftime('%d.%m.%Y')} по {period_end.strftime('%d.%m.%Y')}"
-    sheet["O2"] = f"Автомобиль  {item.vehicle.make_model}  {item.vehicle.registration_number}"
-    sheet["O5"] = f"Водитель  {item.driver.full_name}"
+    sheet["O2"] = f"Автомобиль  {historical_vehicle_name(item)}"
+    sheet["O5"] = f"Водитель  {historical_driver_name(item)}"
     sheet["O8"] = f"Водительское удостоверение  {license_number}"
     for row in range(13, 28):
         for column in ("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "L", "M", "N"):
@@ -499,10 +564,15 @@ def export_waybill(item_id: int, db: Session = Depends(get_db), _: User = Depend
         raise HTTPException(500, "Шаблон путевого листа не найден")
     workbook = load_workbook(template)
     sheet = workbook.active
-    license_document = db.scalar(select(Document).where(
-        Document.driver_id == item.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
-    ))
-    license_number = license_document.number if license_document and license_document.number else ""
+    license_document = None
+    if item.driver_id is not None:
+        license_document = db.scalar(select(Document).where(
+            Document.driver_id == item.driver_id, Document.document_type == DocumentType.DRIVER_LICENSE
+        ))
+    license_number = (
+        license_document.number if license_document and license_document.number
+        else (item.driver_license_snapshot or "")
+    )
     if item.waybill_type == "electric":
         fill_electric_waybill(sheet, item, license_number)
     else:

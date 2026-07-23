@@ -3,6 +3,7 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from .change_tracking import bump_revision
 from .config import settings
 from .models import Document, DocumentType, Notification
 
@@ -46,6 +47,7 @@ def notification_message(document: Document, level: str, days: int) -> str:
 
 
 def refresh_notifications(db: Session) -> None:
+    changed = False
     documents = db.scalars(
         select(Document).options(joinedload(Document.driver), joinedload(Document.vehicle))
     ).all()
@@ -55,6 +57,7 @@ def refresh_notifications(db: Session) -> None:
         if level == "ok":
             if existing:
                 db.delete(existing)
+                changed = True
             continue
         message = notification_message(document, level, days)
         if existing:
@@ -62,6 +65,10 @@ def refresh_notifications(db: Session) -> None:
                 existing.level = level
                 existing.message = message
                 existing.is_read = False
+                changed = True
         else:
             db.add(Notification(document_id=document.id, level=level, message=message))
+            changed = True
+    if changed:
+        bump_revision(db)
     db.commit()

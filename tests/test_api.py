@@ -29,6 +29,21 @@ def test_checker_cannot_create(client):
     assert workbook.sheetnames == ["Техосмотры", "Страховки авто", "Медсправки", "Удостоверения"]
 
 
+def test_change_revision_updates_only_after_success(responsible):
+    before = responsible.get("/api/system/version").json()["revision"]
+    created = responsible.post("/api/drivers", json={
+        "full_name": "Проверка автообновления", "personnel_number": "AUTO-REFRESH-1",
+    })
+    assert created.status_code == 201
+    after = responsible.get("/api/system/version").json()["revision"]
+    assert after > before
+    duplicate = responsible.post("/api/drivers", json={
+        "full_name": "Ошибка автообновления", "personnel_number": "AUTO-REFRESH-1",
+    })
+    assert duplicate.status_code == 409
+    assert responsible.get("/api/system/version").json()["revision"] == after
+
+
 def test_full_document_flow(responsible):
     driver = responsible.post("/api/drivers", json={"full_name": "Петров Пётр", "personnel_number": "T-001"})
     assert driver.status_code == 201
@@ -142,3 +157,56 @@ def test_car_and_bus_waybill_templates(responsible):
         assert sheet["B34"].value == "Минск"
         assert sheet["G34"].value == "Молодечно"
         assert sheet["K34"].value == 50
+
+
+def test_document_number_is_globally_unique(responsible):
+    first = responsible.post("/api/drivers", json={"full_name": "Уникальный Первый", "personnel_number": "UNQ-1"})
+    second = responsible.post("/api/drivers", json={"full_name": "Уникальный Второй", "personnel_number": "UNQ-2"})
+    assert first.status_code == 201
+    assert second.status_code == 201
+    today = date.today()
+    document = {
+        "document_type": "medical_certificate", "driver_id": first.json()["id"],
+        "valid_from": today.isoformat(), "valid_until": (today + timedelta(days=365)).isoformat(),
+        "number": "DOC-UNIQUE-001",
+    }
+    assert responsible.post("/api/documents", json=document).status_code == 201
+    document["driver_id"] = second.json()["id"]
+    document["number"] = "  doc-unique-001  "
+    duplicate = responsible.post("/api/documents", json=document)
+    assert duplicate.status_code == 409
+    assert "номером" in duplicate.json()["detail"]
+
+
+def test_driver_and_vehicle_can_be_deleted_without_losing_waybill(responsible):
+    driver = responsible.post("/api/drivers", json={"full_name": "Исторический Водитель", "personnel_number": "HIST-1"})
+    vehicle = responsible.post("/api/vehicles", json={
+        "registration_number": "HIST-001", "make_model": "Исторический автомобиль", "vin": "HISTVIN0000000001",
+    })
+    assert driver.status_code == 201
+    assert vehicle.status_code == 201
+    today = date.today()
+    license_document = responsible.post("/api/documents", json={
+        "document_type": "driver_license", "driver_id": driver.json()["id"],
+        "valid_from": today.isoformat(), "valid_until": (today + timedelta(days=365)).isoformat(),
+        "number": "HIST-LICENSE-001",
+    })
+    assert license_document.status_code == 201
+    waybill = responsible.post("/api/waybills", json={
+        "number": "HIST-WAYBILL-001", "waybill_type": "electric", "waybill_date": today.isoformat(),
+        "driver_id": driver.json()["id"], "vehicle_id": vehicle.json()["id"],
+    })
+    assert waybill.status_code == 201
+    assert responsible.delete(f"/api/drivers/{driver.json()['id']}").status_code == 200
+    assert responsible.delete(f"/api/vehicles/{vehicle.json()['id']}").status_code == 200
+    stored = next(item for item in responsible.get("/api/waybills").json() if item["id"] == waybill.json()["id"])
+    assert stored["driver_id"] is None
+    assert stored["vehicle_id"] is None
+    assert stored["driver_name"] == "Исторический Водитель"
+    assert "HIST-001" in stored["vehicle_name"]
+    export = responsible.get(f"/api/waybills/{waybill.json()['id']}/export")
+    assert export.status_code == 200
+    sheet = load_workbook(BytesIO(export.content), data_only=False).active
+    assert sheet["J13"].value == "Исторический Водитель"
+    assert sheet["U13"].value == "HIST-LICENSE-001"
+    assert "HIST-001" in sheet["H8"].value
