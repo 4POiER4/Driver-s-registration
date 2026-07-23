@@ -8,5 +8,5 @@ COPY scripts ./scripts
 COPY ["Путевой лист электромобиль.xlsx", "./Путевой лист электромобиль.xlsx"]
 COPY ["Путевой лист автомобиль.xlsx", "./Путевой лист автомобиль.xlsx"]
 COPY ["Путевой лист автобус.xlsx", "./Путевой лист автобус.xlsx"]
-EXPOSE 8000
+EXPOSE 8151
 CMD ["sh", "scripts/start.sh"]

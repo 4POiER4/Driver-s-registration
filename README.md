@@ -146,7 +146,7 @@ CRITICAL_DAYS=30
 
 Требуются Docker Desktop и свободные порты:
 
-- `8000` — веб-приложение;
+- `8151` — веб-приложение;
 - `3307` — MySQL на локальном компьютере.
 
 Перейдите в папку проекта:
@@ -167,7 +167,7 @@ Copy-Item .env.example .env
 docker compose up --build
 ```
 
-Также можно запустить файл `start.bat`. После запуска откройте <http://localhost:8000>.
+Также можно запустить файл `start.bat`. После запуска откройте <http://localhost:8151>.
 
 Остановка приложения:
 
@@ -215,7 +215,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 python -m app.seed
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --port 8151
 ```
 
 Запуск тестов:
@@ -228,9 +228,9 @@ pytest -q
 
 ## Адреса приложения
 
-- <http://localhost:8000/> — веб-интерфейс;
-- <http://localhost:8000/docs> — интерактивная документация API;
-- <http://localhost:8000/health> — проверка работоспособности;
+- <http://localhost:8151/> — веб-интерфейс;
+- <http://localhost:8151/docs> — интерактивная документация API;
+- <http://localhost:8151/health> — проверка работоспособности;
 - `/api/documents/export` — выгрузка Excel для авторизованного пользователя.
 
 ## Резервное копирование MySQL
